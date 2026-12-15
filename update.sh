@@ -93,6 +93,23 @@ carry_over_settings() {
     fi
 }
 
+copy_app_files() {
+    local source_dir="$1"
+    # Database, signing keys and uploads are left alone
+    cp "$source_dir/app.py" "$source_dir/wsgi.py" "$source_dir/gunicorn.conf.py" "$source_dir/requirements.txt" "$INSTALL_DIR/"
+    cp "$source_dir/update.sh" "$source_dir/install.sh" "$INSTALL_DIR/"
+    cp "$source_dir"/*.md "$INSTALL_DIR/" 2>/dev/null || true
+    if [ -d "$source_dir/vst" ]; then
+        rm -rf "$INSTALL_DIR/vst"
+        cp -r "$source_dir/vst" "$INSTALL_DIR/"
+    fi
+    cp -r "$source_dir/templates" "$INSTALL_DIR/"
+    mkdir -p "$INSTALL_DIR/static"
+    cp -r "$source_dir/static/css" "$INSTALL_DIR/static/"
+    cp -r "$source_dir/static/js" "$INSTALL_DIR/static/"
+    cp "$source_dir/static/favicon.svg" "$INSTALL_DIR/static/"
+}
+
 write_service_file() {
     cat > "$SERVICE_FILE" << EOF
 [Unit]
@@ -178,14 +195,7 @@ main() {
 
     echo ""
     echo "Step 5: Updating application files..."
-    # Database, signing keys and uploads are left alone
-    cp "$temp_dir/app.py" "$temp_dir/wsgi.py" "$temp_dir/gunicorn.conf.py" "$temp_dir/requirements.txt" "$INSTALL_DIR/"
-    cp "$temp_dir/update.sh" "$temp_dir/install.sh" "$INSTALL_DIR/"
-    cp "$temp_dir"/*.md "$INSTALL_DIR/" 2>/dev/null || true
-    cp -r "$temp_dir/templates" "$INSTALL_DIR/"
-    cp -r "$temp_dir/static/css" "$INSTALL_DIR/static/"
-    cp -r "$temp_dir/static/js" "$INSTALL_DIR/static/"
-    cp "$temp_dir/static/favicon.svg" "$INSTALL_DIR/static/"
+    copy_app_files "$temp_dir"
     rm -rf "$temp_dir"
 
     echo ""
