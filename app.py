@@ -81,6 +81,50 @@ from vst.auth import (  # noqa: E402
     protect_uploads,
 )
 
+from vst.extensions import add_months  # noqa: E402
+from vst.db import ACTIVE_VEHICLE, PARTS_CENTS_SQL, VEHICLE_ORDER, is_sold  # noqa: E402
+from vst.nhtsa import NHTSA_HEADERS, _fetch_recalls, fetch_recalls_list, recall_status  # noqa: E402
+from vst.fuel_math import (  # noqa: E402
+    ECONOMY_BASELINE_TANKS,
+    ECONOMY_DROP_RATIO,
+    ECONOMY_MIN_TANKS,
+    FUEL_GRADES,
+    FUEL_PERIODS,
+    PACE_MIN_DAYS,
+    annotate_fuel_records,
+    driving_pace,
+    latest_odometer,
+    projected_date,
+    recalculate_mpg,
+    weighted_avg_mpg,
+)
+from vst.ownership import (  # noqa: E402
+    COST_CATEGORIES,
+    COST_REPEATS,
+    RUNNING_KINDS,
+    _require_vehicle,
+    cost_dates,
+    earliest_odometer,
+    first_record_date,
+    fixed_costs_cents,
+    next_cost_date,
+    ownership_summary,
+    running_costs_cents,
+)
+from vst.backups import (  # noqa: E402
+    BACKUP_CHECK_EVERY,
+    BACKUP_INTERVAL,
+    BACKUP_NAME,
+    BACKUP_README,
+    _backup_path,
+    auto_backup_check,
+    backup_dir,
+    create_kept_backup,
+    list_backups,
+    maybe_auto_backup,
+    write_backup,
+)
+
 # Authentication Routes
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -402,15 +446,6 @@ def api_logout():
     return jsonify({'success': True})
 
 
-def weighted_avg_mpg(db, vehicle_id):
-    """Average MPG as total miles / total gallons over the full-tank spans
-    that have an MPG, or None. A plain average of per-tank MPG would let a
-    short span count as much as a long one."""
-    row = db.execute('''SELECT SUM(trip_miles) * 1.0 / SUM(trip_gallons) AS avg
-                        FROM fuel_records
-                        WHERE vehicle_id = ? AND mpg > 0 AND trip_gallons > 0''',
-                     (vehicle_id,)).fetchone()
-    return round(row['avg'], 2) if row['avg'] else None
 
 # Vehicle endpoints
 @app.route('/api/vehicles/summary', methods=['GET'])
@@ -576,10 +611,6 @@ def delete_vehicle(vehicle_id):
     return jsonify({'success': True})
 
 # NHTSA API Integration endpoints
-NHTSA_HEADERS = {
-    'User-Agent': 'VST-Vehicle-Tracker/1.0',
-    'Accept': 'application/json'
-}
 
 @app.route('/api/vehicle/decode-vin/<vin>', methods=['GET'])
 @api_login_required
@@ -630,50 +661,7 @@ def decode_vin(vin):
     except Exception as e:
         return jsonify({'success': False, 'error': f'Error: {str(e)}'}), 500
 
-def fetch_recalls_list(params):
-    """Recalls from NHTSA for a VIN or a make, model and year, as a list.
-    Raises ApiError when the service can't be reached or answers oddly."""
-    try:
-        # params= URL-encodes values, so makes/models with spaces or '&' work
-        response = requests.get('https://api.nhtsa.gov/recalls/recallsByVehicle',
-                                params=params, headers=NHTSA_HEADERS, timeout=10)
-    except requests.exceptions.Timeout:
-        raise ApiError('NHTSA took too long to answer. Please try again.', 504)
-    except requests.exceptions.RequestException as e:
-        print(f'Recall check failed: {e}')
-        raise ApiError('Could not reach NHTSA to check recalls. Check that this server can reach the '
-                       'internet, then try again.', 502)
 
-    # NHTSA API quirk: returns 400 even for successful queries with no results
-    if response.status_code not in (200, 400):
-        error_msg = f'NHTSA Recalls API returned status {response.status_code}'
-        if response.text:
-            error_msg += f': {response.text[:100]}'
-        raise ApiError(error_msg, 502)
-    try:
-        data = response.json()
-    except ValueError:
-        raise ApiError('Invalid JSON response from NHTSA', 502)
-    if 'results' not in data and 'Results' not in data:
-        raise ApiError('Invalid response format from NHTSA', 502)
-
-    # Handle both lowercase and uppercase keys
-    results = data.get('results') or data.get('Results') or []
-    return [{
-        'nhtsa_campaign_number': recall.get('NHTSACampaignNumber', ''),
-        'manufacturer': recall.get('Manufacturer', ''),
-        'subject': recall.get('Subject', ''),
-        'summary': recall.get('Summary', ''),
-        'consequence': recall.get('Consequence', ''),
-        'remedy': recall.get('Remedy', ''),
-        'report_date': recall.get('ReportReceivedDate', ''),
-        'component': recall.get('Component', '')
-    } for recall in results]
-
-def _fetch_recalls(params):
-    """Query the NHTSA recalls API and return a JSON response for the client"""
-    recalls = fetch_recalls_list(params)
-    return jsonify({'success': True, 'count': len(recalls), 'recalls': recalls})
 
 @app.route('/api/vehicle/recalls', methods=['GET'])
 @api_login_required
@@ -763,10 +751,6 @@ def create_recall_reminders():
 # cost of the purchase it was drawn from, so old services keep their real
 # cost when prices change. Each line is rounded to a whole cent, so the
 # total is the sum of what is shown. The API calls this `supplies_cost`.
-PARTS_CENTS_SQL = '''(SELECT COALESCE(SUM(CAST(ROUND(pi.quantity * pp.unit_cost_cents) AS INTEGER)), 0)
-                      FROM part_installs pi
-                      JOIN part_purchases pp ON pp.id = pi.purchase_id
-                      WHERE pi.service_id = s.id)'''
 SERVICE_SELECT = f'''
     SELECT s.*, s.cost_cents / 100.0 AS cost, {PARTS_CENTS_SQL} / 100.0 AS supplies_cost,
            (SELECT GROUP_CONCAT(st.name, ', ') FROM service_items si
@@ -1574,16 +1558,6 @@ def import_services_csv():
         return jsonify({'error': f'Failed to import CSV: {str(e)}'}), 400
 
 # Parts endpoints
-def latest_odometer(db, vehicle_id):
-    """Latest known odometer for a vehicle, from service or fuel records"""
-    row = db.execute('''
-        SELECT MAX(odo) AS odo FROM (
-            SELECT MAX(odometer) AS odo FROM service_records WHERE vehicle_id = ? AND odometer IS NOT NULL
-            UNION ALL
-            SELECT MAX(odometer) AS odo FROM fuel_records WHERE vehicle_id = ?
-        )
-    ''', (vehicle_id, vehicle_id)).fetchone()
-    return row['odo'] if row else None
 
 
 # ── Parts, purchases and installs ────────────────────────────────────────────
@@ -1605,12 +1579,6 @@ WARRANTY_EXPIRING_DAYS = 30
 WARRANTY_EXPIRING_MILES = 1000
 
 
-def add_months(start, months):
-    """`start` moved forward by whole months, clamped to the month's last day"""
-    year = start.year + (start.month - 1 + months) // 12
-    month = (start.month - 1 + months) % 12 + 1
-    day = min(start.day, calendar.monthrange(year, month)[1])
-    return start.replace(year=year, month=month, day=day)
 
 
 def warranty_info(terms, install_date=None, odometer=None, start_date_override=None,
@@ -2189,79 +2157,12 @@ def export_parts_csv():
 # closes such a span stores the span as trip_miles / trip_gallons, and
 # mpg = trip_miles / trip_gallons.
 
-FUEL_GRADES = ('Regular', 'Mid-grade', 'Premium', 'Diesel', 'E85')
 
 # A tank is flagged when it comes in this far below the tanks before it
-ECONOMY_DROP_RATIO = 0.85
-ECONOMY_BASELINE_TANKS = 5
-ECONOMY_MIN_TANKS = 3
 
 
-def recalculate_mpg(db, vehicle_id):
-    """Recompute MPG for every fuel record of a vehicle, in odometer order.
-
-    Only a full tank gets an MPG: the miles since the previous full tank
-    divided by all the fuel added since then (this fill-up plus any partial
-    ones in between). The first record, or any full tank after a gap, is
-    just the starting point for the next span. A record flagged
-    missed_fillup breaks the chain, since fuel went in that was never
-    logged: it gets no MPG and, if it filled the tank, becomes the new
-    starting point. Called after any insert/update/delete so out-of-order
-    entries and deletions can't leave stale values behind."""
-    records = db.execute('''SELECT id, odometer, gallons, missed_fillup, full_tank FROM fuel_records
-                            WHERE vehicle_id = ? ORDER BY odometer, date, id''',
-                         (vehicle_id,)).fetchall()
-    anchor = None        # odometer at the last full tank, or None if unknown
-    pending = 0.0        # gallons added since then
-    for rec in records:
-        full = rec['full_tank'] is None or bool(rec['full_tank'])
-        gallons = rec['gallons'] or 0
-        mpg = trip_miles = trip_gallons = None
-        if rec['missed_fillup']:
-            anchor = rec['odometer'] if full else None
-            pending = 0.0
-        elif anchor is None:
-            if full:
-                anchor = rec['odometer']
-                pending = 0.0
-        else:
-            pending += gallons
-            if full:
-                miles = rec['odometer'] - anchor
-                if miles > 0 and pending > 0:
-                    mpg = round(miles / pending, 2)
-                    trip_miles, trip_gallons = miles, round(pending, 3)
-                anchor = rec['odometer']
-                pending = 0.0
-        db.execute('UPDATE fuel_records SET mpg = ?, trip_miles = ?, trip_gallons = ? WHERE id = ?',
-                   (mpg, trip_miles, trip_gallons, rec['id']))
 
 
-def annotate_fuel_records(db, vehicle_id):
-    """Per-record figures that depend on a vehicle's other fill-ups, keyed by
-    record id:
-      distance        miles since the previous fill-up of any kind
-      recent_avg_mpg  economy over the few tanks before this one
-      low_economy     True when this tank is well below that"""
-    rows = db.execute('''SELECT id, odometer, mpg, trip_miles, trip_gallons FROM fuel_records
-                         WHERE vehicle_id = ? ORDER BY odometer, date, id''', (vehicle_id,)).fetchall()
-    notes = {}
-    previous_odometer = None
-    tanks = []   # (trip_miles, trip_gallons) of earlier tanks with an MPG
-    for row in rows:
-        distance = row['odometer'] - previous_odometer if previous_odometer is not None else None
-        previous_odometer = row['odometer']
-        recent = None
-        low = False
-        if row['mpg']:
-            baseline = tanks[-ECONOMY_BASELINE_TANKS:]
-            if len(baseline) >= ECONOMY_MIN_TANKS:
-                recent = round(sum(m for m, _ in baseline) / sum(g for _, g in baseline), 2)
-                low = row['mpg'] < recent * ECONOMY_DROP_RATIO
-            tanks.append((row['trip_miles'], row['trip_gallons']))
-        notes[row['id']] = {'distance': distance if distance and distance > 0 else None,
-                            'recent_avg_mpg': recent, 'low_economy': low}
-    return notes
 
 
 def _fuel_dict(row, notes=None):
@@ -2443,7 +2344,6 @@ def delete_fuel_record(fuel_id):
     db.close()
     return jsonify({'success': True})
 
-FUEL_PERIODS = ('30d', 'ytd', '12m', 'all')
 
 @app.route('/api/fuel/insights', methods=['GET'])
 @api_login_required
@@ -2657,51 +2557,8 @@ def import_fuel_csv():
 # that an estimate from the odometer readings on its fuel and service
 # records. The pace turns "due at 59,500 mi" into "around mid-March".
 
-PACE_MIN_DAYS = 30
 
-def driving_pace(db, vehicle_id):
-    """A vehicle's miles per year: what was set, what the records suggest,
-    and which of the two is in effect (set wins)."""
-    vehicle = db.execute('SELECT miles_per_year FROM vehicle WHERE id = ?', (vehicle_id,)).fetchone()
-    chosen = vehicle['miles_per_year'] if vehicle else None
 
-    readings = db.execute('''SELECT date, odometer FROM service_records
-                             WHERE vehicle_id = :v AND odometer IS NOT NULL
-                             UNION ALL
-                             SELECT date, odometer FROM fuel_records WHERE vehicle_id = :v
-                             ORDER BY date, odometer''', {'v': vehicle_id}).fetchall()
-    readings = [(d, r['odometer']) for r in readings for d in [_parse_date(r['date'])] if d]
-    estimate = None
-    if readings:
-        latest = readings[-1][0]
-        # The last year of driving if there's enough of it, else everything
-        recent = [r for r in readings if (latest - r[0]).days <= 365]
-        for window in (recent, readings):
-            days = (window[-1][0] - window[0][0]).days
-            miles = window[-1][1] - window[0][1]
-            if days >= PACE_MIN_DAYS and miles > 0:
-                estimate = round(miles / days * 365)
-                break
-
-    return {
-        'miles_per_year': chosen,
-        'estimated_miles_per_year': estimate,
-        'effective_miles_per_year': chosen or estimate,
-        'source': 'set' if chosen else 'estimated' if estimate else None,
-    }
-
-def projected_date(due_mileage, current_odometer, miles_per_year, today=None):
-    """When the odometer should reach `due_mileage` at the vehicle's pace, or
-    None if that can't be said (no pace, no reading, or already past it)."""
-    if due_mileage is None or current_odometer is None or not miles_per_year:
-        return None
-    remaining = due_mileage - current_odometer
-    if remaining <= 0:
-        return None
-    days = remaining / (miles_per_year / 365)
-    if days > 3650:
-        return None
-    return ((today or datetime.now().date()) + timedelta(days=round(days))).isoformat()
 
 @app.route('/api/vehicle/<int:vehicle_id>/driving-pace', methods=['GET'])
 @api_login_required
@@ -3447,177 +3304,21 @@ def delete_tread_reading(reading_id):
 # out from the start date, so a monthly payment counts once for every month
 # that has come round, up to its end date if it has one.
 
-COST_CATEGORIES = ['Purchase', 'Insurance', 'Registration', 'Tax', 'Loan payment', 'Parking & tolls', 'Other']
-COST_REPEATS = {'none': 0, 'monthly': 1, 'quarterly': 3, 'semiannual': 6, 'annual': 12}
 # Running costs are everything but the purchase itself
-RUNNING_KINDS = ['fuel', 'service', 'tires']
 
 
-def cost_dates(cost, start=None, end=None):
-    """The dates a cost falls on between `start` and `end` (inclusive,
-    dates). Each one is counted from the original start date, so a payment
-    on the 31st lands on the last day of shorter months and comes back."""
-    first = _parse_date(cost['start_date'])
-    if not first:
-        return []
-    end = end or datetime.now().date()
-    last = _parse_date(cost['end_date']) if cost['end_date'] else None
-    if last and last < end:
-        end = last
-    step = COST_REPEATS.get(cost['repeat'] or 'none', 0)
-    dates = []
-    n = 0
-    while True:
-        when = add_months(first, n * step) if step else first
-        if when > end:
-            break
-        if not start or when >= start:
-            dates.append(when)
-        if not step:
-            break
-        n += 1
-    return dates
 
 
-def next_cost_date(cost, today=None):
-    today = today or datetime.now().date()
-    step = COST_REPEATS.get(cost['repeat'] or 'none', 0)
-    first = _parse_date(cost['start_date'])
-    if not first:
-        return None
-    if not step:
-        return first.isoformat() if first > today else None
-    last = _parse_date(cost['end_date']) if cost['end_date'] else None
-    n = 0
-    while True:
-        when = add_months(first, n * step)
-        if last and when > last:
-            return None
-        if when > today:
-            return when.isoformat()
-        n += 1
 
 
-def fixed_costs_cents(db, vehicle_id, start=None, end=None, include_purchase=True):
-    """Entered costs falling between two dates, in cents, by category"""
-    totals = {}
-    for cost in db.execute('SELECT * FROM vehicle_costs WHERE vehicle_id = ?', (vehicle_id,)).fetchall():
-        if cost['category'] == 'Purchase' and not include_purchase:
-            continue
-        count = len(cost_dates(cost, start, end))
-        if count:
-            totals[cost['category']] = totals.get(cost['category'], 0) + count * cost['amount_cents']
-    return totals
 
 
-def running_costs_cents(db, vehicle_id, start=None, end=None):
-    """Fuel, service (with the parts used) and tires between two dates, in
-    cents. Dates are ISO strings or None for open-ended."""
-    clauses, params = ['vehicle_id = :v'], {'v': vehicle_id, 's': start, 'e': end}
-    if start:
-        clauses.append('{d} >= :s')
-    if end:
-        clauses.append('{d} <= :e')
-    where = ' AND '.join(clauses)
-    fuel = db.execute(f"SELECT COALESCE(SUM(cost_cents), 0) AS c FROM fuel_records WHERE {where.format(d='date')}",
-                      params).fetchone()['c']
-    service = db.execute(f'''SELECT COALESCE(SUM(s.cost_cents + {PARTS_CENTS_SQL}), 0) AS c FROM service_records s
-                             WHERE {where.replace('vehicle_id', 's.vehicle_id').format(d='s.date')}''',
-                         params).fetchone()['c']
-    tires = db.execute(f'''SELECT COALESCE(SUM(purchase_price_cents), 0) AS c FROM tires
-                           WHERE purchase_date IS NOT NULL AND {where.format(d='purchase_date')}''',
-                       params).fetchone()['c']
-    return {'fuel': int(fuel), 'service': int(service), 'tires': int(tires)}
 
 
-def first_record_date(db, vehicle_id):
-    """The earliest date anything was recorded for a vehicle"""
-    row = db.execute('''SELECT MIN(d) AS d FROM (
-                            SELECT MIN(start_date) AS d FROM vehicle_costs WHERE vehicle_id = :v
-                            UNION ALL SELECT MIN(date) FROM fuel_records WHERE vehicle_id = :v
-                            UNION ALL SELECT MIN(date) FROM service_records WHERE vehicle_id = :v
-                            UNION ALL SELECT MIN(purchase_date) FROM tires WHERE vehicle_id = :v)''',
-                     {'v': vehicle_id}).fetchone()
-    return _parse_date(row['d']) if row and row['d'] else None
 
 
-def earliest_odometer(db, vehicle_id):
-    row = db.execute('''SELECT MIN(o) AS o FROM (
-                            SELECT MIN(odometer) AS o FROM service_records WHERE vehicle_id = :v
-                            UNION ALL SELECT MIN(odometer) FROM fuel_records WHERE vehicle_id = :v)''',
-                     {'v': vehicle_id}).fetchone()
-    return row['o'] if row else None
 
 
-def ownership_summary(db, vehicle_id, today=None):
-    """What a vehicle has cost to own, from the first record to today.
-
-    The total counts the purchase as what the vehicle has lost in value
-    (purchase price minus its current value) when a current value has been
-    entered, otherwise as the full price. Cost per mile divides by the miles
-    driven since the purchase odometer, or since the first reading on
-    record. All amounts in dollars."""
-    today = today or datetime.now().date()
-    vehicle = db.execute('SELECT * FROM vehicle WHERE id = ?', (vehicle_id,)).fetchone()
-    # A sold vehicle's costs stop at the sale, and its sale price is its
-    # final value
-    sold = is_sold(vehicle) and _parse_date(vehicle['sold_date'])
-    if sold and sold < today:
-        today = sold
-    running = running_costs_cents(db, vehicle_id, end=today.isoformat())
-    fixed = fixed_costs_cents(db, vehicle_id, end=today)
-    purchase = fixed.pop('Purchase', 0)
-    running_total = sum(running.values()) + sum(fixed.values())
-
-    current_value = vehicle['current_value_cents']
-    if sold and vehicle['sale_price_cents'] is not None:
-        current_value = vehicle['sale_price_cents']
-    depreciation = purchase - current_value if purchase and current_value is not None else None
-    total = running_total + (depreciation if depreciation is not None else purchase)
-
-    since = first_record_date(db, vehicle_id)
-    days = max((today - since).days, 30) if since else None
-    start_odometer = vehicle['purchase_odometer'] if vehicle['purchase_odometer'] is not None \
-        else earliest_odometer(db, vehicle_id)
-    odometer = latest_odometer(db, vehicle_id)
-    miles = odometer - start_odometer if odometer is not None and start_odometer is not None else None
-    if miles is not None and miles <= 0:
-        miles = None
-
-    by_year = []
-    if since:
-        for year in range(since.year, today.year + 1):
-            start, end = datetime(year, 1, 1).date(), min(datetime(year, 12, 31).date(), today)
-            year_running = running_costs_cents(db, vehicle_id, start.isoformat(), end.isoformat())
-            year_fixed = fixed_costs_cents(db, vehicle_id, start, end)
-            row = {'year': year, **{k: dollars(v) for k, v in year_running.items()},
-                   'purchase': dollars(year_fixed.pop('Purchase', 0)),
-                   'other': dollars(sum(year_fixed.values())),
-                   'other_by_category': {k: dollars(v) for k, v in year_fixed.items()}}
-            row['total'] = dollars(sum(year_running.values()) + round(row['purchase'] * 100)
-                                   + round(row['other'] * 100))
-            by_year.append(row)
-
-    return {
-        'since': since.isoformat() if since else None,
-        'years': round(days / 365.25, 2) if days else None,
-        'running': {**{k: dollars(v) for k, v in running.items()},
-                    'by_category': {k: dollars(v) for k, v in fixed.items()},
-                    'total': dollars(running_total)},
-        'purchase': dollars(purchase),
-        'current_value': dollars(current_value),
-        'depreciation': dollars(depreciation),
-        'purchase_counted_as': 'depreciation' if depreciation is not None else 'price',
-        'total': dollars(total),
-        'per_year': dollars(round(total / days * 365.25)) if days else None,
-        'per_month': dollars(round(total / days * 365.25 / 12)) if days else None,
-        'miles': miles,
-        'start_odometer': start_odometer,
-        'purchase_odometer': vehicle['purchase_odometer'],
-        'cost_per_mile': round(total / 100 / miles, 3) if miles else None,
-        'running_cost_per_mile': round(running_total / 100 / miles, 3) if miles else None,
-        'by_year': by_year,
-    }
 
 
 def _cost_dict(row, today=None):
@@ -3650,11 +3351,6 @@ def _cost_fields(data):
             'start_date': start, 'repeat': repeat, 'end_date': end, 'notes': _text(data, 'notes')}
 
 
-def _require_vehicle(db, vehicle_id):
-    vehicle = db.execute('SELECT * FROM vehicle WHERE id = ?', (vehicle_id,)).fetchone()
-    if not vehicle:
-        raise ApiError('Vehicle not found', 404)
-    return vehicle
 
 
 @app.route('/api/vehicle/<int:vehicle_id>/ownership', methods=['GET'])
@@ -3748,12 +3444,8 @@ def set_ownership_settings(vehicle_id):
 # in. Quick specs are short facts kept per vehicle (plate, oil type, wiper
 # sizes...), under fields an admin can add to.
 
-VEHICLE_ORDER = 'ORDER BY COALESCE(sort_order, 1000000), id'
-ACTIVE_VEHICLE = "COALESCE(status, 'active') != 'sold'"
 
 
-def is_sold(vehicle):
-    return (vehicle['status'] or 'active') == 'sold'
 
 
 def user_default_vehicle(db, user_id):
@@ -3776,19 +3468,6 @@ def inject_default_vehicle():
             'apply_default_vehicle': session.pop('apply_default_vehicle', False)}
 
 
-def recall_status(db, vehicle):
-    """What the last recall check found: campaigns, and how many are still
-    open (no completed "Recall Repair" reminder for them)"""
-    try:
-        campaigns = json.loads(vehicle['recall_campaigns'] or '[]')
-    except ValueError:
-        campaigns = []
-    done = {r['service_type'] for r in db.execute(
-        "SELECT service_type FROM service_reminders WHERE vehicle_id = ? AND completed = 1 "
-        "AND service_type LIKE 'Recall Repair: %'", (vehicle['id'],)).fetchall()}
-    open_count = sum(1 for c in campaigns if f'Recall Repair: {c}' not in done)
-    return {'checked_at': vehicle['recalls_checked_at'], 'total': len(campaigns),
-            'open': open_count if vehicle['recalls_checked_at'] else None}
 
 
 def spec_values(db, vehicle_id):
@@ -4247,144 +3926,21 @@ def get_dashboard():
 # change or a mistake, not against losing the disk. Download one now and
 # then.
 
-BACKUP_NAME = re.compile(r'^(auto-)?vehicle-tracker-\d{8}-\d{6}\.zip$')
-BACKUP_INTERVAL = timedelta(hours=24)
-BACKUP_CHECK_EVERY = timedelta(minutes=10)
-_backup_checked_at = None
-
-BACKUP_README = '''Vehicle Maintenance Tracker backup
-
-To restore, on the server:
-
-  systemctl stop vehicle-tracker
-  unzip -o <this file> -d /opt/vehicle-tracker
-  chown -R vtracker:vtracker /opt/vehicle-tracker
-  systemctl start vehicle-tracker
-
-instance/vehicle_tracker.db  everything you have entered
-instance/secret_key, instance/jwt_secret_key
-                             the signing keys; restoring them keeps people
-                             signed in
-static/uploads/              receipts, documents and photos (full backups only)
-'''
 
 
-def backup_dir():
-    return os.path.join(os.path.dirname(DATABASE) or '.', 'backups')
 
 
-def write_backup(path, include_uploads):
-    """Write a backup zip to `path`. The database goes in as a consistent
-    snapshot taken with SQLite's own backup, so it is safe while in use."""
-    instance = os.path.dirname(DATABASE) or '.'
-    snapshot = path + '.db-snapshot'
-    try:
-        source = sqlite3.connect(DATABASE, timeout=15)
-        target = sqlite3.connect(snapshot)
-        with target:
-            source.backup(target)
-        target.close()
-        source.close()
-        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('README.txt', BACKUP_README)
-            archive.write(snapshot, 'instance/vehicle_tracker.db')
-            for key in ('secret_key', 'jwt_secret_key'):
-                if os.path.exists(os.path.join(instance, key)):
-                    archive.write(os.path.join(instance, key), f'instance/{key}')
-            if include_uploads:
-                uploads = app.config['UPLOAD_FOLDER']
-                for folder, _, files in os.walk(uploads):
-                    for name in files:
-                        full = os.path.join(folder, name)
-                        archive.write(full, 'static/uploads/' + os.path.relpath(full, uploads).replace(os.sep, '/'))
-    finally:
-        if os.path.exists(snapshot):
-            os.remove(snapshot)
 
 
-def list_backups():
-    folder = backup_dir()
-    if not os.path.isdir(folder):
-        return []
-    backups = []
-    for name in os.listdir(folder):
-        if BACKUP_NAME.match(name):
-            stat = os.stat(os.path.join(folder, name))
-            backups.append({'name': name, 'size': stat.st_size, 'automatic': name.startswith('auto-'),
-                            'created': datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()})
-    return sorted(backups, key=lambda b: b['name'].replace('auto-', ''), reverse=True)
 
 
-def create_kept_backup(automatic=False):
-    """Make a database backup in the backups folder, then drop the oldest
-    automatic ones beyond the number to keep. Returns its file name."""
-    folder = backup_dir()
-    os.makedirs(folder, exist_ok=True)
-    name = f"{'auto-' if automatic else ''}vehicle-tracker-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
-    write_backup(os.path.join(folder, name), include_uploads=False)
-    keep = max(1, int(get_setting('auto_backup_keep', '7') or 7))
-    for old in [b for b in list_backups() if b['automatic']][keep:]:
-        os.remove(os.path.join(folder, old['name']))
-    return name
 
 
-def maybe_auto_backup(now=None, background=True):
-    """Make the daily automatic backup if one is due. Several worker
-    processes may ask at once; whichever manages to move the stored
-    timestamp forward does the work. Returns True if this call took it."""
-    if get_setting('auto_backup_enabled', '1') != '1':
-        return False
-    now = now or datetime.now(timezone.utc)
-    last = get_setting('auto_backup_last', '')
-    try:
-        if last and now - datetime.fromisoformat(last) < BACKUP_INTERVAL:
-            return False
-    except ValueError:
-        pass
-    db = get_db()
-    db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_backup_last', '')")
-    claimed = db.execute("UPDATE settings SET value = ? WHERE key = 'auto_backup_last' AND value = ?",
-                         (now.isoformat(), last)).rowcount == 1
-    db.commit()
-    db.close()
-    if not claimed:
-        return False
-
-    def run():
-        try:
-            create_kept_backup(automatic=True)
-        except Exception as error:   # never let a backup problem break a page
-            print(f'Automatic backup failed: {error}')
-    if background:
-        threading.Thread(target=run, daemon=True).start()
-    else:
-        run()
-    return True
 
 
-@app.before_request
-def auto_backup_check():
-    """Cheap, at most every few minutes per worker: is the daily backup due?"""
-    global _backup_checked_at
-    if app.testing or request.endpoint == 'static':
-        return
-    now = datetime.now(timezone.utc)
-    if _backup_checked_at and now - _backup_checked_at < BACKUP_CHECK_EVERY:
-        return
-    _backup_checked_at = now
-    try:
-        maybe_auto_backup(now)
-    except Exception as error:
-        print(f'Automatic backup check failed: {error}')
 
 
-def _backup_path(name):
-    if not BACKUP_NAME.match(name):
-        raise ApiError('Backup not found', 404)
-    path = os.path.join(backup_dir(), name)
-    if not os.path.isfile(path):
-        raise ApiError('Backup not found', 404)
-    return path
+
 
 
 @app.route('/api/admin/backups', methods=['GET'])

@@ -1,5 +1,6 @@
 """Shared Flask app instance, configuration, request parsing, and upload helpers."""
 
+import calendar
 import os
 import secrets
 import sys
@@ -203,3 +204,11 @@ def remove_upload(static_path):
         os.remove(full_path)
     except OSError:
         pass
+
+
+def add_months(start, months):
+    """`start` moved forward by whole months, clamped to the month's last day"""
+    year = start.year + (start.month - 1 + months) // 12
+    month = (start.month - 1 + months) % 12 + 1
+    day = min(start.day, calendar.monthrange(year, month)[1])
+    return start.replace(year=year, month=month, day=day)

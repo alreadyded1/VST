@@ -16,6 +16,18 @@ DEFAULT_SERVICE_TYPES = [
 DEFAULT_SPEC_FIELDS = ['License plate', 'Color', 'Tire size', 'Tire pressure', 'Oil type', 'Oil capacity',
                        'Wiper size (driver)', 'Wiper size (passenger)', 'Battery group']
 
+PARTS_CENTS_SQL = '''(SELECT COALESCE(SUM(CAST(ROUND(pi.quantity * pp.unit_cost_cents) AS INTEGER)), 0)
+                      FROM part_installs pi
+                      JOIN part_purchases pp ON pp.id = pi.purchase_id
+                      WHERE pi.service_id = s.id)'''
+
+VEHICLE_ORDER = 'ORDER BY COALESCE(sort_order, 1000000), id'
+
+ACTIVE_VEHICLE = "COALESCE(status, 'active') != 'sold'"
+
+def is_sold(vehicle):
+    return (vehicle['status'] or 'active') == 'sold'
+
 
 def get_db():
     """Create database connection"""
