@@ -227,7 +227,7 @@ The script will:
 
 Any changes the new version needs to make to your database happen automatically the first time it starts. If the service fails to start, the script prints how to restore from the backup it just made.
 
-**What is replaced:** `app.py`, `wsgi.py`, `gunicorn.conf.py`, `requirements.txt`, `update.sh`, `install.sh`, the docs, the templates and the CSS and JavaScript. The service file is rewritten too.
+**What is replaced:** `app.py`, `vst/`, `wsgi.py`, `gunicorn.conf.py`, `requirements.txt`, `update.sh`, `install.sh`, the docs, the templates and the CSS and JavaScript. The service file is rewritten too.
 **What is kept:** the database, the signing keys, all uploaded receipts, documents and photos, and your settings in `/etc/vehicle-tracker.env` (see Customization).
 
 If the update script that ran is older than the one in the new version, it hands over to the new one, so the newest steps always run.
