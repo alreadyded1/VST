@@ -211,7 +211,7 @@ cd /opt/vehicle-tracker && sudo bash update.sh
 If you no longer have that copy of the script:
 
 ```bash
-curl -o /tmp/update.sh https://raw.githubusercontent.com/alreadyded1/VST/claude/fix-fuel-up-date-display-0128p7VwVdzrdnkLi2zFC7wJ/update.sh
+curl -o /tmp/update.sh https://raw.githubusercontent.com/alreadyded1/VST/main/update.sh
 ```
 
 ```bash

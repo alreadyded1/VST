@@ -16,7 +16,7 @@ SERVICE_USER="vtracker"
 SERVICE_FILE="${SERVICE_FILE:-/etc/systemd/system/vehicle-tracker.service}"
 ENV_FILE="${ENV_FILE:-/etc/vehicle-tracker.env}"
 GITHUB_REPO="https://github.com/alreadyded1/VST.git"
-GITHUB_BRANCH="claude/fix-fuel-up-date-display-0128p7VwVdzrdnkLi2zFC7wJ"
+GITHUB_BRANCH="${GITHUB_BRANCH:-main}"
 
 ENV_TEMPLATE='# Vehicle Maintenance Tracker settings.
 # Updates never change this file. Remove the # from a line to use it, then
