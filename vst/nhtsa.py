@@ -4,6 +4,7 @@ import json
 from urllib.parse import quote
 
 import requests
+from flask import jsonify
 
 from vst.extensions import ApiError
 

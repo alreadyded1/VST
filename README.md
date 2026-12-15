@@ -334,7 +334,7 @@ The keys that sign login sessions and API tokens are generated on first start an
 
 ## API
 
-Every page is built on a JSON API under `/api/`, which other clients can use too. Sign in by posting a username and password to `/api/auth/login`; it returns an access token to send as `Authorization: Bearer <token>` (valid for one hour) and a refresh token for `/api/auth/refresh` (valid for 30 days). The routes are listed, with their fields, in `app.py`.
+Every page is built on a JSON API under `/api/`, which other clients can use too. Sign in by posting a username and password to `/api/auth/login`; it returns an access token to send as `Authorization: Bearer <token>` (valid for one hour) and a refresh token for `/api/auth/refresh` (valid for 30 days). The routes are listed, with their fields, in `vst/routes/`.
 
 ## Running Tests
 
