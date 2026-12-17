@@ -3,6 +3,7 @@
 import calendar
 import os
 import secrets
+import sqlite3
 import sys
 from datetime import datetime, timedelta
 
@@ -105,6 +106,13 @@ class ApiError(Exception):
 @app.errorhandler(ApiError)
 def handle_api_error(error):
     return jsonify({'error': error.message}), error.status
+
+
+@app.errorhandler(sqlite3.IntegrityError)
+def handle_integrity_error(error):
+    if 'FOREIGN KEY constraint failed' in str(error):
+        return jsonify({'error': 'Referenced record does not exist or is still in use'}), 400
+    raise error
 
 
 def _payload():

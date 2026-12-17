@@ -246,8 +246,19 @@ def delete_vehicle(vehicle_id):
     # Parts are a shared shelf, so they outlive the vehicle. What it used
     # stays used (deleting the installs would put it back in stock); the
     # installs just lose their link to the vehicle and its services.
-    db.execute('UPDATE part_installs SET vehicle_id = NULL, service_id = NULL WHERE vehicle_id = ?',
+    db.execute(f'UPDATE part_installs SET vehicle_id = NULL, service_id = NULL '
+               f'WHERE vehicle_id = ? OR service_id IN {its_services}',
+               (vehicle_id, vehicle_id))
+    # Legacy pre-v3 tables kept as a migration backup still reference vehicle(id) and service_records(id)
+    db.execute(f'DELETE FROM service_supplies WHERE service_id IN {its_services} '
+               'OR supply_id IN (SELECT id FROM supplies WHERE vehicle_id = ?)',
+               (vehicle_id, vehicle_id))
+    db.execute(f'UPDATE supply_units SET installed_service_id = NULL WHERE installed_service_id IN {its_services}',
                (vehicle_id,))
+    db.execute('DELETE FROM supply_units WHERE vehicle_id = ? '
+               'OR supply_id IN (SELECT id FROM supplies WHERE vehicle_id = ?)',
+               (vehicle_id, vehicle_id))
+    db.execute('DELETE FROM supplies WHERE vehicle_id = ?', (vehicle_id,))
     for table in ('service_records', 'maintenance_schedules', 'fuel_records',
                   'service_reminders', 'documents', 'tire_install_log', 'vehicle_costs', 'vehicle_specs',
                   'tire_rotations', 'tread_readings', 'tires'):
