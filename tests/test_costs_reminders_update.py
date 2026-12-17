@@ -361,3 +361,38 @@ def test_gunicorn_reads_port_and_workers_from_the_environment(monkeypatch):
     monkeypatch.setenv('VT_WORKERS', '4')
     conf = runpy.run_path(path)
     assert (conf['bind'], conf['workers']) == ('127.0.0.1:8081', 4)
+
+
+@needs_bash
+def test_update_restricts_instance_and_upload_permissions(tmp_path):
+    install = tmp_path / 'install'
+    (install / 'instance' / 'backups').mkdir(parents=True)
+    (install / 'static' / 'uploads' / 'receipts').mkdir(parents=True)
+    private_files = [
+        install / 'instance' / 'secret_key',
+        install / 'instance' / 'jwt_secret_key',
+        install / 'instance' / 'vehicle_tracker.db',
+        install / 'instance' / 'backups' / 'auto-vehicle-tracker-20260101-000000.zip',
+        install / 'static' / 'uploads' / 'receipts' / 'receipt.pdf',
+    ]
+    for path in private_files:
+        path.write_text('sensitive')
+        path.chmod(0o755)
+    for folder in (install / 'instance', install / 'instance' / 'backups',
+                   install / 'static' / 'uploads', install / 'static' / 'uploads' / 'receipts'):
+        folder.chmod(0o755)
+
+    _run('set_data_permissions', tmp_path)
+
+    for folder in (install / 'instance', install / 'instance' / 'backups',
+                   install / 'static' / 'uploads', install / 'static' / 'uploads' / 'receipts'):
+        assert oct(folder.stat().st_mode)[-3:] == '700', folder
+    for path in private_files:
+        assert oct(path.stat().st_mode)[-3:] == '600', path
+
+
+@needs_bash
+def test_install_and_update_scripts_have_valid_bash_syntax():
+    for name in ('install.sh', 'update.sh'):
+        result = subprocess.run(['bash', '-n', os.path.join(ROOT, name)], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr

@@ -72,6 +72,12 @@ echo ""
 echo "Step 8: Setting permissions..."
 chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
 chmod -R 755 "$INSTALL_DIR"
+# Keep private data (database, signing keys, backups, uploads) accessible
+# only to the service user.
+find "$INSTALL_DIR/instance" -type d -exec chmod 700 {} +
+find "$INSTALL_DIR/instance" -type f -exec chmod 600 {} +
+find "$INSTALL_DIR/static/uploads" -type d -exec chmod 700 {} +
+find "$INSTALL_DIR/static/uploads" -type f -exec chmod 600 {} +
 
 # Settings file: port, address and keys. Updates never overwrite it.
 if [ ! -f /etc/vehicle-tracker.env ]; then

@@ -110,6 +110,19 @@ copy_app_files() {
     cp "$source_dir/static/favicon.svg" "$INSTALL_DIR/static/"
 }
 
+# Keep private data (database, signing keys, backups, uploads) accessible
+# only to the service user.
+set_data_permissions() {
+    mkdir -p "$INSTALL_DIR/instance" \
+             "$INSTALL_DIR/static/uploads/receipts" \
+             "$INSTALL_DIR/static/uploads/vehicles" \
+             "$INSTALL_DIR/static/uploads/documents"
+    find "$INSTALL_DIR/instance" -type d -exec chmod 700 {} +
+    find "$INSTALL_DIR/instance" -type f -exec chmod 600 {} +
+    find "$INSTALL_DIR/static/uploads" -type d -exec chmod 700 {} +
+    find "$INSTALL_DIR/static/uploads" -type f -exec chmod 600 {} +
+}
+
 write_service_file() {
     cat > "$SERVICE_FILE" << EOF
 [Unit]
@@ -182,6 +195,7 @@ main() {
     local backup_dir
     backup_dir="/root/vehicle-tracker-backup-$(date +%Y%m%d%H%M%S)"
     mkdir -p "$backup_dir"
+    chmod 700 "$backup_dir"
     cp -r "$INSTALL_DIR/instance" "$backup_dir/" 2>/dev/null || true
     cp -r "$INSTALL_DIR/static/uploads" "$backup_dir/" 2>/dev/null || true
     cp "$INSTALL_DIR/gunicorn.conf.py" "$backup_dir/" 2>/dev/null || true
@@ -206,10 +220,12 @@ main() {
 
     echo ""
     echo "Step 7: Setting permissions..."
-    mkdir -p "$INSTALL_DIR/static/uploads/receipts" "$INSTALL_DIR/static/uploads/vehicles" \
+    mkdir -p "$INSTALL_DIR/instance" \
+             "$INSTALL_DIR/static/uploads/receipts" "$INSTALL_DIR/static/uploads/vehicles" \
              "$INSTALL_DIR/static/uploads/documents"
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
     chmod -R 755 "$INSTALL_DIR"
+    set_data_permissions
 
     # The service file is rewritten every time to keep it current; anything
     # you need to set goes in the env file, which it loads. For other
