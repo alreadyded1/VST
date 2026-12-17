@@ -459,6 +459,9 @@ def delete_service(service_id):
         db.execute('DELETE FROM service_items WHERE service_id = ?', (service_id,))
         db.execute('DELETE FROM service_attachments WHERE service_id = ?', (service_id,))
         db.execute('DELETE FROM part_installs WHERE service_id = ?', (service_id,))
+        # Legacy pre-v3 tables kept as a migration backup still reference service_records(id)
+        db.execute('DELETE FROM service_supplies WHERE service_id = ?', (service_id,))
+        db.execute('UPDATE supply_units SET installed_service_id = NULL WHERE installed_service_id = ?', (service_id,))
         db.execute('DELETE FROM service_records WHERE id = ?', (service_id,))
         if service:
             for type_id in affected_types:
